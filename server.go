@@ -154,7 +154,6 @@ func (s *Server) removeClient(client *Client) {
 	defer s.mu.Unlock()
 
 	delete(s.clients, client.conn)
-	log.Printf("Client %q disconnected from %s", client.name, client.conn.RemoteAddr())
 }
 
 // broadcastChat saves a chat message to history and sends it to all other clients.

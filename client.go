@@ -140,22 +140,33 @@ func (s *Server) handleConnection(conn net.Conn) {
 	}
 
 	client.name = name
+
+	// Hold writeMu while registering and sending history so concurrent live
+	// messages cannot be written ahead of earlier chat history.
+	// Lock order is always client.writeMu -> s.mu here, while broadcasts
+	// unlock s.mu before acquiring recipient.writeMu, so deadlock cannot occur.
+	client.writeMu.Lock()
 	history := s.addClient(client)
 	joined := false
 	defer func() {
 		s.removeClient(client)
 		if joined {
+			log.Printf("Client %q disconnected from %s", client.name, conn.RemoteAddr())
 			leaveMsg := NewSystemMessage(fmt.Sprintf("%s has left our chat.", client.name))
 			s.broadcast(client, leaveMsg.Format())
 		}
 	}()
 
+	var historyErr error
 	if len(history) > 0 {
 		historyText := strings.Join(history, "\n") + "\n"
-		if err := client.Send(historyText); err != nil {
-			log.Printf("Error sending chat history to %q: %v", client.name, err)
-			return
-		}
+		_, historyErr = fmt.Fprint(client.conn, historyText)
+	}
+	client.writeMu.Unlock()
+
+	if historyErr != nil {
+		log.Printf("Error sending chat history to %q: %v", client.name, historyErr)
+		return
 	}
 
 	joined = true

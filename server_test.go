@@ -463,3 +463,64 @@ func TestInvalidCLIArgsBinary(t *testing.T) {
 		}
 	}
 }
+
+func TestEOFBeforeJoiningFreesSlotAndNoLeaveNotice(t *testing.T) {
+	server, addr, cleanup := startTestServer(t, maxClients)
+	defer cleanup()
+
+	alice := connectAndJoin(t, addr, "alice")
+	defer alice.close()
+	waitForCondition(t, "alice joined", func() bool {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return len(server.clients) == 1
+	})
+
+	// Connect and disconnect immediately before entering a username.
+	ghost := dialClient(t, addr)
+	ghost.readUntilPrompt(t, "[ENTER YOUR NAME]: ")
+	ghost.close()
+
+	waitForCondition(t, "ghost slot freed", func() bool {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return server.activeConnections == 1
+	})
+
+	// No leave notice should be sent for a client that never joined.
+	alice.expectNoMessage(t, 120*time.Millisecond)
+}
+
+func TestMaxClientsCountsPendingUsernames(t *testing.T) {
+	server, addr, cleanup := startTestServer(t, maxClients)
+	defer cleanup()
+
+	pending := make([]*testClient, 0, maxClients)
+	for i := 0; i < maxClients; i++ {
+		c := dialClient(t, addr)
+		c.readUntilPrompt(t, "[ENTER YOUR NAME]: ")
+		pending = append(pending, c)
+	}
+	defer func() {
+		for _, c := range pending {
+			c.close()
+		}
+	}()
+
+	waitForCondition(t, "10 pending connections reserved", func() bool {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return server.activeConnections == maxClients
+	})
+
+	extra := dialClient(t, addr)
+	defer extra.close()
+	_ = extra.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	data, err := io.ReadAll(extra.conn)
+	if err != nil {
+		t.Fatalf("expected clean close for 11th client, got error: %v", err)
+	}
+	if !strings.Contains(string(data), "Server is full") {
+		t.Fatalf("expected server full message, got: %q", string(data))
+	}
+}
